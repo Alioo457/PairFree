@@ -158,4 +158,8 @@ interface Transport {
 
     /** Finds the paired address on LE or the single nearby device with an exact name match. */
     suspend fun findNamedLe(names: List<String>, address: String, log: (String) -> Unit): LeTarget?
+
+    /** Like [findNamedLe], also accepting a single nearby device advertising one of [services] when no name matches. */
+    suspend fun findNamedLe(names: List<String>, address: String, services: List<String>, log: (String) -> Unit): LeTarget? =
+        findNamedLe(names, address, log)
 }

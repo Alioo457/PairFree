@@ -209,6 +209,9 @@ class GattLink(
                         return
                     }
                 }
+                if (gatt.services.isNotEmpty()) {
+                    log?.invoke("gatt: services ${gatt.services.joinToString(", ") { it.uuid.toString() }}")
+                }
                 fail("no command service (status $status)")
                 return
             }
@@ -434,7 +437,13 @@ class GattLink(
     private fun subscribe(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic): Boolean {
         val cccd = characteristic.getDescriptor(CCCD) ?: return false
         if (!gatt.setCharacteristicNotification(characteristic, true)) return false
-        val value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+        val value = if ((characteristic.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) == 0 &&
+            (characteristic.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0
+        ) {
+            BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
+        } else {
+            BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+        }
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             gatt.writeDescriptor(cccd, value) == BluetoothStatusCodes.SUCCESS
         } else {
@@ -486,7 +495,11 @@ class GattLink(
 
     @Suppress("MissingPermission")
     private fun writeWithResponse(g: BluetoothGatt, w: BluetoothGattCharacteristic, frame: ByteArray): Boolean {
-        val type = if (writeNoResponse) BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE else BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        val noResponse = writeNoResponse || (
+            (w.properties and BluetoothGattCharacteristic.PROPERTY_WRITE) == 0 &&
+                (w.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
+            )
+        val type = if (noResponse) BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE else BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
         return writeAs(g, w, frame, type)
     }
 

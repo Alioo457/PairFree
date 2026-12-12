@@ -130,5 +130,8 @@ class AndroidTransport(private val context: Context?, private val adapter: Bluet
         adapter?.let { SennheiserFinder(it, log).find(names, address) }?.let(::Target)
 
     override suspend fun findNamedLe(names: List<String>, address: String, log: (String) -> Unit): LeTarget? =
-        adapter?.let { SkullcandyFinder(it, log).find(names, address) }?.let(::Target)
+        findNamedLe(names, address, emptyList(), log)
+
+    override suspend fun findNamedLe(names: List<String>, address: String, services: List<String>, log: (String) -> Unit): LeTarget? =
+        adapter?.let { SkullcandyFinder(it, log, context).find(names, address, services) }?.let(::Target)
 }

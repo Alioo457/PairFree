@@ -7,6 +7,7 @@ import io.github.omegadestroyer.pairfree.bluetooth.Paired
 import io.github.omegadestroyer.pairfree.eq.BandEqTarget
 import io.github.omegadestroyer.pairfree.eq.EqSource
 import io.github.omegadestroyer.pairfree.protocol.BandEq
+import io.github.omegadestroyer.pairfree.protocol.ConnectionReport
 import io.github.omegadestroyer.pairfree.protocol.EarbudState
 import io.github.omegadestroyer.pairfree.protocol.Model
 import io.github.omegadestroyer.pairfree.protocol.Talk
@@ -19,6 +20,8 @@ import io.github.omegadestroyer.pairfree.protocol.baseus.BaseusSleepTalk
 import io.github.omegadestroyer.pairfree.protocol.baseus.BaseusTalk
 import io.github.omegadestroyer.pairfree.protocol.baseus.BaseusTransport
 import io.github.omegadestroyer.pairfree.protocol.widget.NoiseChoice
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.io.IOException
 import kotlin.time.Instant
 
@@ -49,37 +52,72 @@ object BaseusSpec : BrandSpec(Brand.BASEUS) {
     override fun noiseOffline(device: Paired): List<NoiseChoice>? =
         if (BaseusMh1Talk.matches(device.name)) three() else if (product(device)?.hasNoise == true) null else emptyList()
 
+    override fun needsScan(device: Paired): Boolean = product(device)?.transport == BaseusTransport.GATT
+
+    /** Names the earbuds may advertise over LE: the paired name, catalogue names, with or without the brand prefix, and common LE suffixes/prefixes. */
+    internal fun scanNames(device: Paired, product: BaseusProduct): List<String> {
+        val seeds = (listOf(device.name) + product.model.names).map { it.trim() }.filter { it.isNotEmpty() }
+        val bases = buildList {
+            for (seed in seeds) {
+                add(seed)
+                if (seed.startsWith("baseus ", ignoreCase = true)) {
+                    seed.substring(7).trim().takeIf { it.isNotEmpty() }?.let(::add)
+                } else {
+                    add("Baseus $seed")
+                }
+            }
+        }.distinctBy { it.lowercase() }
+        return bases.flatMap { base ->
+            listOf(
+                base,
+                "$base-LE",
+                "${base}_LE",
+                "$base LE",
+                "$base BLE",
+                "$base-BLE",
+                "${base}_BLE",
+                "LE-$base",
+                "LE_$base",
+                "LE $base",
+            )
+        }.distinctBy { it.lowercase() }
+    }
+
     override suspend fun open(env: OpenEnv, device: Paired, driver: BrandDriver): ControlLink {
         val product = product(device) ?: throw IOException("unknown Baseus model")
         if (product.transport != BaseusTransport.GATT) return super.open(env, device, driver)
         val transport = env.transport
+        if (!transport.hasLe) throw IOException("Bluetooth LE is unavailable on this system")
         val registered = product.gatt
         val known = BaseusModels.all.mapNotNull { it.gatt?.takeUnless { uuids -> uuids.discover } }.distinct()
         val candidates = when {
             registered == null -> known
-            !registered.discover -> listOf(registered)
+            !registered.discover -> (listOf(registered) + known).distinct()
             // The app's own rule for its discovery list first, then the layouts it names for other models.
-            else -> listOf(BaseusGatt(GattUuids.FIRST_SERVICE, GattUuids.FIRST_SERVICE, GattUuids.FIRST_SERVICE, false)) + known
+            else -> (listOf(BaseusGatt(GattUuids.FIRST_SERVICE, GattUuids.FIRST_SERVICE, GattUuids.FIRST_SERVICE, false)) + known).distinct()
         }
         var failure: IOException? = null
-        suspend fun openGatt(target: LeTarget): ControlLink? {
+        suspend fun openGatt(target: LeTarget, where: String): ControlLink? {
             for (uuids in candidates) {
                 val spec = GattSpec(GattUuids(uuids.service, uuids.notify, uuids.write, 251))
                 try {
-                    env.note("Baseus GATT service ${uuids.service}")
+                    env.note("Baseus GATT service ${uuids.service} $where")
                     return env.hold(transport.gatt(target, spec, env.linkLog)).apply { connect() }
                 } catch (e: IOException) {
-                    env.note("Baseus GATT service unavailable: ${e.message}")
+                    env.note("Baseus GATT service unavailable: ${ConnectionReport.describe(e)}")
                     failure = e
+                    currentCoroutineContext().ensureActive()
+                    if (e.message?.contains("no command service", ignoreCase = true) != true) break
                 }
             }
             return null
         }
-        openGatt(transport.at(device.address))?.let { return it }
-        if (transport.mayScan) {
-            val found = transport.findNamedLe(product.model.names, device.address, env.linkLog)
-            if (found != null) openGatt(found)?.let { return it }
-        }
+        openGatt(transport.at(device.address), "on the classic address")?.let { return it }
+        currentCoroutineContext().ensureActive()
+        if (!transport.mayScan) throw ScanNotAllowed()
+        val services = candidates.map { it.service }.filterNot { it == GattUuids.FIRST_SERVICE }.distinct()
+        val found = transport.findNamedLe(scanNames(device, product), device.address, services, env.linkLog) ?: throw NotFound()
+        openGatt(found, "on the address the scan found")?.let { return it }
         throw failure ?: IOException("No Baseus control service was found for ${product.name}")
     }
 }

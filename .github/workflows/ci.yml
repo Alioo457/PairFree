@@ -94,11 +94,18 @@ jobs:
           sdkmanager_path="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -name sdkmanager -type f | sort | tail -n 1)"
           yes | "$sdkmanager_path" --licenses > /dev/null
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
-      - name: Protocol tests, app unit tests and lint
+      - name: Protocol tests, core tests, app unit tests, lint and Dev APK
         working-directory: android
         # The build enables the configuration cache; leave it out here until the
         # generated resources and the desktop pkg-config probes are cache-safe.
-        run: ./gradlew :protocol:test :app:testDebugUnitTest :app:lintDebug --no-configuration-cache --stacktrace
+        run: ./gradlew :core:test :protocol:test :app:testDebugUnitTest :app:lintDebug :app:assembleDev --no-configuration-cache --stacktrace
+      - name: Upload Android Dev APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pairfree-dev-apk
+          path: android/app/build/outputs/apk/dev/*.apk
+          if-no-files-found: error
+          retention-days: 14
 
   desktop:
     name: Desktop tests (Linux)
