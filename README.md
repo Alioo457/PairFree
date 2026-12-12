@@ -6,6 +6,21 @@ is an alternative to the Soundcore, Bose Music, JBL Headphones, Sony | Sound Con
 Dell Audio and Fairbuds apps, and a way to change AirPods and Pixel Buds settings on Android: noise cancelling, the equalizer, touch controls and more,
 with no account and no internet.
 
+## Fork 修改说明（Alioo457/PairFree）
+
+基于上游 [Omega-Destroyer/PairFree](https://github.com/Omega-Destroyer/PairFree) 的定制改进：
+
+1. **Baseus GATT 连接与 BLE 扫描优化**（修复 `Baseus Bowie M2` 连接报 `no answer over LE` 超时问题）
+   - `android/core/.../brands/Baseus.kt`：为 `BaseusTransport.GATT` 型号启用 `needsScan`（触发 Android `BLUETOOTH_SCAN` 权限申请）；补全带/不带 `Baseus ` 前缀及常见 `-LE`/`_LE`/` BLE` 变体的扫描名称列表；完善 `ScanNotAllowed` / `NotFound` 与协程取消检查，仅在连通但缺少命令服务时回退尝试倍思其余已知 GATT UUID。
+   - `android/core/.../brands/Transport.kt`、`android/app/.../bluetooth/AndroidTransport.kt`、`SkullcandyFinder.kt`：扫描前优先检查已连接 GATT 设备，扫描时同时匹配 `scanRecord.deviceName` 与 `device.name`，支持按广播 Service UUID 唯一匹配与已配对 LE twin 回退，并补充无隐私信息的扫描计数日志。
+   - `android/app/.../bluetooth/GattLink.kt`：按特征属性自动兼容 `PROPERTY_WRITE_NO_RESPONSE` 与 `PROPERTY_INDICATE`，缺失命令服务时在日志中输出已发现的服务 UUID。
+   - `android/core/src/test/.../brands/BaseusOpenTest.kt`：新增 Baseus GATT 建链、权限校验与扫描回退单元测试。
+   - **真机验证**：已在 `Baseus Bowie M2`（固件 `4.0.7`，vivo Android 17 / API 37，`PairFree 0.24.1-b3`）实测通过，GATT 连接、电量、固件版本、降噪模式、佩戴检测、均衡器与触控手势读写均正常。
+
+2. **GitHub Actions 自动签名构建与 Releases 发布（支持覆盖升级）**
+   - `android/app/build.gradle.kts`：保留 `defaultConfig` 原版本号以兼容上游校验脚本，通过 `androidComponents.onVariants` 支持 CI 动态注入递增 `pairfree.versionCode` 与 `pairfree.versionName`。
+   - `.github/workflows/ci.yml`：运行 `:core:test`、`:protocol:test`、`:app:testDebugUnitTest`、`:app:lintDebug`，在配置 `ANDROID_KEYSTORE_*` Secrets 后使用固定个人密钥构建签名 Release APK（`PairFree-<versionName>.apk`）并自动发布至 [GitHub Releases](https://github.com/Alioo457/PairFree/releases)；首次卸载原版安装后，后续版本可直接覆盖升级。
+
 ## Why this project exists
 
 - **Interoperability.** Earbuds and headphones are sold as ordinary Bluetooth devices, but the settings that make them worth buying live behind
