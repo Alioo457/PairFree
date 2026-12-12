@@ -78,6 +78,11 @@ jobs:
     name: Android protocol and app
     timeout-minutes: 45
     runs-on: ubuntu-latest
+    outputs:
+      has_apk: ${{ steps.release_apk.outputs.has_apk }}
+      tag: ${{ steps.release_apk.outputs.tag }}
+      version_name: ${{ steps.release_apk.outputs.version_name }}
+      apk_name: ${{ steps.release_apk.outputs.apk_name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -94,18 +99,101 @@ jobs:
           sdkmanager_path="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -name sdkmanager -type f | sort | tail -n 1)"
           yes | "$sdkmanager_path" --licenses > /dev/null
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
-      - name: Protocol tests, core tests, app unit tests, lint and Dev APK
+      - name: Protocol tests, core tests, app unit tests and lint
         working-directory: android
         # The build enables the configuration cache; leave it out here until the
         # generated resources and the desktop pkg-config probes are cache-safe.
-        run: ./gradlew :core:test :protocol:test :app:testDebugUnitTest :app:lintDebug :app:assembleDev --no-configuration-cache --stacktrace
-      - name: Upload Android Dev APK
+        run: ./gradlew :core:test :protocol:test :app:testDebugUnitTest :app:lintDebug --no-configuration-cache --stacktrace
+      - name: Build signed Release APK
+        id: release_apk
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        working-directory: android
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::notice::Skipping Release APK build because ANDROID_KEYSTORE_* secrets are not configured yet."
+            echo "has_apk=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          base_code="$(sed -n 's/^[[:space:]]*versionCode = \([0-9][0-9]*\).*/\1/p' app/build.gradle.kts | head -n 1)"
+          base_name="$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n 1)"
+          if [ -z "$base_code" ] || [ -z "$base_name" ]; then
+            echo "::error::Could not read versionCode/versionName from app/build.gradle.kts"
+            exit 1
+          fi
+          version_code=$((base_code * 1000 + RUN_NUMBER))
+          version_name="${base_name}-b${RUN_NUMBER}"
+          tag="v${version_name}"
+          apk_name="PairFree-${version_name}.apk"
+          keystore="$RUNNER_TEMP/pairfree-release.jks"
+          printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 --decode > "$keystore"
+          trap 'rm -f "$keystore"' EXIT
+          ./gradlew :app:assembleRelease \
+            "-Psoundpeter.storeFile=$keystore" \
+            "-Psoundpeter.storePassword=$KEYSTORE_PASSWORD" \
+            "-Psoundpeter.keyAlias=$KEY_ALIAS" \
+            "-Psoundpeter.keyPassword=$KEY_PASSWORD" \
+            "-Ppairfree.versionCode=$version_code" \
+            "-Ppairfree.versionName=$version_name" \
+            --no-configuration-cache --stacktrace
+          rm -f "$keystore"
+          apk_file="$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' ! -name '*-unsigned.apk' | head -n 1)"
+          if [ -z "$apk_file" ]; then
+            echo "::error::Signed release APK not found"
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/release-apk"
+          cp "$apk_file" "$RUNNER_TEMP/release-apk/$apk_name"
+          {
+            echo "has_apk=true"
+            echo "tag=$tag"
+            echo "version_name=$version_name"
+            echo "apk_name=$apk_name"
+          } >> "$GITHUB_OUTPUT"
+      - name: Upload signed Release APK
+        if: steps.release_apk.outputs.has_apk == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: pairfree-dev-apk
-          path: android/app/build/outputs/apk/dev/*.apk
+          name: pairfree-release-apk
+          path: ${{ runner.temp }}/release-apk/*.apk
           if-no-files-found: error
           retention-days: 14
+
+  release:
+    name: Publish Release APK
+    needs: android
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.android.outputs.has_apk == 'true'
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pairfree-release-apk
+          path: release-apk
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.android.outputs.tag }}
+          VERSION_NAME: ${{ needs.android.outputs.version_name }}
+          APK_NAME: ${{ needs.android.outputs.apk_name }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "release-apk/$APK_NAME" --clobber
+          else
+            gh release create "$TAG" "release-apk/$APK_NAME" \
+              --target "$TARGET_SHA" \
+              --title "PairFree $VERSION_NAME" \
+              --generate-notes
+          fi
 
   desktop:
     name: Desktop tests (Linux)

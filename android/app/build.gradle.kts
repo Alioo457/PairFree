@@ -100,9 +100,17 @@ val generateLooks = tasks.register<GenerateLooks>("generateLooks") {
     outputDir = layout.buildDirectory.dir("generated/looks")
 }
 
+val ciVersionCode = providers.gradleProperty("pairfree.versionCode").orNull?.toIntOrNull()
+val ciVersionName = providers.gradleProperty("pairfree.versionName").orNull
 androidComponents {
     onVariants { variant ->
         variant.sources.kotlin?.addGeneratedSourceDirectory(generateLooks, GenerateLooks::outputDir)
+        if (ciVersionCode != null) {
+            variant.outputs.forEach { output ->
+                output.versionCode.set(ciVersionCode)
+                if (ciVersionName != null) output.versionName.set(ciVersionName)
+            }
+        }
     }
 }
 
